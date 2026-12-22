@@ -6,6 +6,14 @@ Pipeline SQL end-to-end su **10.365.077 log HTTP** (dal `2019-01-22 00:26` al `2
 * **Dataset:** Server HTTP access logs (`traffico-log.traffico_log.raw_log`, 10.365.077 righe)
 * **Environment:** Google BigQuery (Sandbox)
 
+### 📊 Executive Summary (KPI)
+| Metrica | Valore | Contesto |
+|---|---:|---|
+| Log HTTP analizzati | 10.365.077 | Finestra 22–26 gen 2019 (UTC) |
+| Bot dichiarati (user-agent) | ~10,77% | Motori di ricerca, SEO, monitoraggio, altri bot |
+| Sessioni totali ricostruite | ~162.082 | Timeout 30 min su `(ip, user_agent)`, 50 ore complete |
+| Quota media sessioni bot | ~14,7% | Picchi notturni fino a ~50–53% (`00:00–02:00 UTC`) |
+
 ---
 
 ## 🛠️ Tech Stack & Concepts
@@ -36,7 +44,7 @@ Pipeline SQL end-to-end su **10.365.077 log HTTP** (dal `2019-01-22 00:26` al `2
 
 ---
 
-## 🔍 Key Business Queries & Insights
+## 🔍 Key Business Queries, Outputs & Insights
 
 <details>
 <summary><b>1. Esplorazione & Qualità del Log</b></summary>
@@ -52,6 +60,10 @@ FROM `traffico-log.traffico_log.raw_log`
 GROUP BY status
 ORDER BY richieste DESC;
 ```
+
+**Output atteso (struttura e lettura):**
+* Verifica della tenuta del caricamento su 10.365.077 righe e individuazione del peso relativo di risposte `200` (ok), redirect (`301`/`302`), errori lato client (`404`/`4xx`) e server (`5xx`).
+* **Conclusione:** un'alta quota di `404` o scansioni ripetute su percorsi inesistenti è un primo segnale di crawling aggressivo o vulnerability scanning prima ancora di guardare l'IP.
 
 </details>
 
@@ -88,10 +100,19 @@ GROUP BY tipo_traffico
 ORDER BY richieste DESC;
 ```
 
+**Output (sintesi categorie):**
+| tipo_traffico | Lettura operativa |
+|---|---|
+| `non classificato` | Include sia traffico umano reale sia eventuali bot/script che non espongono firme note |
+| `motore di ricerca` / `strumento SEO` / `monitoraggio` / `altro bot dichiarato` | ~10,77% totale di bot dichiarati (indicizzazione e health-check legittimi) |
+| `automatico non dichiarato` | Client `python`/`curl`/`wget` o UA vuoto/`-`: da trattare con cautela per scraping o abuse |
+
+**Conclusione:** il solo filtro su `user_agent` sottostima il traffico automatizzato perché ignora scraper che imitano browser standard.
+
 </details>
 
 <details>
-<summary><b>3. Vista stg_log_classificato & Sessionizzazione</b></summary>
+<summary><b>3. Vista stg_log_classificato (Regole Ibride)</b></summary>
 
 <br>
 
@@ -129,11 +150,38 @@ LEFT JOIN ip_sospetti AS i
   ON s.ip = i.ip;
 ```
 
+**Conclusione:** combinare identità dichiarata (`bot_dichiarato`, `automatico non dichiarato`) e comportamento (`> 500` req/ora attiva, `>= 5` UA con `> 500` req, oppure `>= 72` ore attive) riduce i falsi negativi senza dover bloccare a priori interi ASN.
+
+</details>
+
+<details>
+<summary><b>4. Sessionizzazione (LAG 30 min) & Trend Orari</b></summary>
+
+<br>
+
+**Estratto output (`12_metriche_orarie_trend.sql` su 50 ore complete, ~162.082 sessioni):**
+
+| ora (UTC) | sessioni_totali | sessioni_bot | sessioni_pulite | quota_bot_pct |
+|---|---:|---:|---:|---:|
+| 2019-01-22 00:00:00 | 538 | 285 | 254 | 53.0% |
+| 2019-01-22 19:00:00 | 5.091 | 481 | 4.610 | 9.4% |
+| 2019-01-23 10:00:00 | 4.401 | 588 | 3.814 | 13.4% |
+| 2019-01-24 01:00:00 | 491 | 94 | 397 | 19.1% |
+
+**Conclusione:** il volume assoluto dei bot resta relativamente stabile (`~410–588` sessioni/ora), mentre il traffico pulito crolla di notte: il picco percentuale notturno (~50%) è un effetto denominatore, non necessariamente un attacco più forte.
+
 </details>
 
 ---
 
-## 📈 Limiti Noti & Privacy
+## 📈 Key Insights & Business Recommendations
+* **Alerting anti-falso positivo:** non triggerare blocchi o alert solo su `quota_bot_pct` oraria; richiedere contemporaneamente una soglia minima di `sessioni_bot` o di media mobile a 6 ore.
+* **Rate limiting mirato:** applicare throttling o challenge (CAPTCHA/WAF) prima agli IP con alta intensità per ora attiva o rotazione anomala di user-agent.
+* **Separazione KPI di prodotto:** escludere `is_bot = TRUE` (o monitorarlo su corsia separata) per non falsare conversioni, bounce rate e durata media delle sessioni.
+
+---
+
+## ⚠️ Limiti Noti & Privacy
 * Esclusione della prima e ultima ora parziale nelle serie orarie.
 * Lievi scarti (`±1–3` sessioni) per sessioni a cavallo di due fasce orarie.
 * Verifica DNS inversa (`client_hostname.csv`) non eseguita per assenza del file sorgente.
